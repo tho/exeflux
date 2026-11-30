@@ -8,8 +8,8 @@ ARG BASE=ghcr.io/tho/exeslim:2026-11-11.25.1
 FROM ${BASE} AS common
 SHELL ["/bin/bash", "-euxo", "pipefail", "-c"]
 
-ARG MINIFLUX_VERSION=2.3.5
-ARG MINIFLUX_SHA256=c273431e39260635dd3217cc7c5c467e2ffa02bb607c00d0bd8814c50e7010e8
+ARG MINIFLUX_VERSION=2.3.6
+ARG MINIFLUX_SHA256=3eee27d4b3da4ec54c8b49aa2601c906e92f968c50a9398aa30ad0558734dfc4
 
 RUN curl -fsSLo /tmp/miniflux.deb \
 		"https://github.com/miniflux/v2/releases/download/${MINIFLUX_VERSION}/miniflux_${MINIFLUX_VERSION}_amd64.deb" \
