@@ -3,11 +3,13 @@
 # database, install a release .deb in place and start it again.
 #
 # Usage: sudo upgrade-miniflux [-b backup-path] [-s sha256] <version>
+#   version is like 2.3.5 or v2.3.5
 #   -b  pg_dump the database to backup-path first (custom format); if it is
 #       a directory, to miniflux.dump in it
-#   -s  check the downloaded .deb against this SHA-256. Get it from somewhere
-#       other than the download: the release page's checksums share its origin
-#       and would be changed along with it.
+#   -s  check the downloaded .deb against this SHA-256, as bare hex or with
+#       a sha256: prefix. Get it from somewhere other than the download: the
+#       release page's checksums share its origin and would be changed along
+#       with it.
 
 set -euo pipefail
 
@@ -41,14 +43,17 @@ sha256=""
 while getopts ":b:s:" opt; do
 	case $opt in
 		b) backup="$OPTARG" ;;
-		s) sha256="${OPTARG,,}" ;;
+		s)
+			sha256="${OPTARG,,}"
+			sha256="${sha256#sha256:}"
+			;;
 		*) usage ;;
 	esac
 done
 shift $((OPTIND - 1))
 (($# == 1)) || usage
 
-version="$1"
+version="${1#[vV]}"
 version_re='^[0-9]+\.[0-9]+\.[0-9]+$'
 [[ $version =~ $version_re ]] || die "version must look like 2.3.3, got: $version"
 sha256_re='^[0-9a-f]{64}$'
