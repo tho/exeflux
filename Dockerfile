@@ -50,6 +50,9 @@ RUN sed -i '1i local miniflux miniflux peer map=svc' /etc/postgresql/16/main/pg_
 		-c 'CREATE DATABASE miniflux OWNER miniflux' \
 	&& pg_ctlcluster 16 main stop
 
+# POLLING_FREQUENCY is how often due feeds are looked for, not how often a feed
+# is fetched (at most hourly). At the default 60 a feed is due seconds after the
+# next check and waits for the one after. POLLING_LIMIT_PER_HOST is per check.
 RUN printf '%s\n' \
 		'DATABASE_URL=postgres://miniflux@/miniflux?host=/var/run/postgresql&sslmode=disable' \
 		'AUTH_PROXY_USER_CREATION=1' \
@@ -57,6 +60,7 @@ RUN printf '%s\n' \
 		'HTTPS=1' \
 		'MEDIA_PROXY_MODE=all' \
 		'FETCH_YOUTUBE_WATCH_TIME=1' \
+		'POLLING_FREQUENCY=10' \
 		'POLLING_LIMIT_PER_HOST=4' >>/etc/miniflux.conf
 
 COPY --chmod=0644 svc-miniflux.service /etc/systemd/system/
