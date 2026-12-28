@@ -77,6 +77,15 @@ RUN printf '%s\n' \
 		'AUTH_PROXY_HEADER=X-ExeDev-Email' \
 		'TRUSTED_REVERSE_PROXY_NETWORKS=127.0.0.1/32' >>/etc/miniflux.conf
 
+# BASE_URL and the admin differ per VM, so first boot sets them. Miniflux is
+# skipped, not failed, until that has worked.
+COPY --chmod=0755 exeflux-setup /usr/local/sbin/
+COPY --chmod=0644 exeflux-setup.service /etc/systemd/system/
+RUN mkdir /etc/systemd/system/svc-miniflux.service.d \
+	&& printf '%s\n' '[Unit]' 'ConditionPathExists=/var/lib/exeflux/setup-done' \
+		>/etc/systemd/system/svc-miniflux.service.d/10-exeflux-setup.conf \
+	&& systemctl enable exeflux-setup.service
+
 LABEL org.opencontainers.image.title="exeflux" \
 	org.opencontainers.image.description="Miniflux and PostgreSQL on exeslim, served through the exe.dev proxy."
 

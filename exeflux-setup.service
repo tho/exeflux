@@ -1,0 +1,24 @@
+# First boot: give Miniflux its URL and admin. svc-miniflux is ordered after
+# this and skipped until it has succeeded (10-exeflux-setup.conf), so nobody
+# can visit before there is an admin.
+
+[Unit]
+Description=Set up Miniflux for this VM
+After=network.target
+Before=svc-miniflux.service
+# Never give up retrying.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# Only until setup has succeeded. Not ConditionPathExists=, which automatic
+# restarts ignore: exeflux-setup may be run by hand while a retry is pending.
+ExecCondition=/usr/bin/test ! -e /var/lib/exeflux/setup-done
+ExecStart=/usr/local/sbin/exeflux-setup -n
+# At boot svc-miniflux is queued already; after a retry it is not.
+ExecStartPost=/usr/bin/systemctl --no-block start svc-miniflux.service
+Restart=on-failure
+RestartSec=1min
+
+[Install]
+WantedBy=multi-user.target

@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - run: shellcheck upgrade-miniflux
+      - run: shellcheck upgrade-miniflux exeflux-setup ci/test-setup.sh
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -72,9 +72,9 @@ jobs:
 
       # machine-id must stay empty (present, or first boot presets units) and
       # dbus's must still be the symlink to it, after our apt layers;
-      # svc-miniflux (not miniflux), unattended upgrades and, in the tailscale
-      # flavor, tailscaled in userspace mode are enabled; Postgres is socket
-      # only with the peer map in place (\x27: a literal quote would end the
+      # svc-miniflux (not miniflux), unattended upgrades and, by flavor,
+      # exeflux-setup or tailscaled in userspace mode are enabled; Postgres is
+      # socket only with the peer map in place (\x27: a literal quote would end the
       # single-quoted script); svc-miniflux must still be covered by
       # exeslim's svc- hardening drop-in (exposure <= 2.0, where a unit the
       # drop-in misses scores ~9.4); upgrade-miniflux must refuse a downgrade
@@ -88,6 +88,8 @@ jobs:
             systemctl is-enabled svc-miniflux.service
             [[ ${{ matrix.flavor }} != tailscale ]] || systemctl is-enabled tailscaled.service
             [[ ${{ matrix.flavor }} != tailscale ]] || grep -qx "FLAGS=\"--tun=userspace-networking\"" /etc/default/tailscaled
+            [[ ${{ matrix.flavor }} != exe ]] || systemctl is-enabled exeflux-setup.service
+            [[ ${{ matrix.flavor }} != exe ]] || systemd-analyze verify exeflux-setup.service
             systemctl is-enabled apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
             apt-config dump | grep -qx "Unattended-Upgrade::Automatic-Reboot \"true\";"
             ! apt-config dump | grep -q "^APT::Periodic::Enable \"0\";"
@@ -108,11 +110,26 @@ jobs:
       # the Postgres socket with peer authentication. The running Postgres must
       # have no TCP listener. Then GET /healthcheck the way the proxy does: the
       # port (exe) or the socket (tailscale), which must be the dynamic user's
-      # and 0660.
+      # and 0660. The exe flavor gets its admin as from `new --env`, or
+      # Miniflux would not start; the next step tests setup itself.
       - name: Boot the image
         run: |
           set -euo pipefail
-          docker run -d --name mf --privileged --tmpfs /run --tmpfs /run/lock exeflux:ci
+          cleanup() {
+            local rc=$?
+            if ((rc != 0)) && docker inspect mf >/dev/null 2>&1; then
+              docker exec mf systemctl --failed --no-pager || true
+              docker exec mf journalctl -b --no-pager | tail -n 200 || true
+            fi
+            docker rm -f mf >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          vm=()
+          if [[ ${{ matrix.flavor }} == exe ]]; then
+            echo 'export EXEFLUX_ADMIN=ci@example.com' >"$RUNNER_TEMP/exe-env.sh"
+            vm=(--hostname ci.exe.xyz -v "$RUNNER_TEMP/exe-env.sh:/etc/profile.d/exe-env.sh:ro")
+          fi
+          docker run -d --name mf --privileged --tmpfs /run --tmpfs /run/lock "${vm[@]}" exeflux:ci
           # "degraded" is expected: systemd-growfs-root fails in Docker.
           timeout 120 bash -c 'until [[ $(docker exec mf systemctl is-system-running 2>/dev/null) =~ ^(running|degraded)$ ]]; do sleep 1; done'
           failed=$(docker exec mf systemctl --failed --plain --no-legend | awk '{print $1}')
@@ -132,10 +149,9 @@ jobs:
             docker exec mf curl -fsS http://127.0.0.1:8000/healthcheck
           fi
 
-      - if: failure()
-        run: |
-          docker exec mf systemctl --failed --no-pager || true
-          docker exec mf journalctl -b --no-pager | tail -n 200 || true
+      - if: matrix.flavor == 'exe'
+        name: Test first-boot setup
+        run: ci/test-setup.sh exeflux:ci
 
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:

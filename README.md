@@ -16,42 +16,60 @@ authentication.
 
 ## Deploy
 
-Tags are `<build-id>-<flavor>` for `exe` and `tailscale`
-([package page](https://github.com/tho/exeflux/pkgs/container/exeflux)).
-`latest-<flavor>` moves and exe.dev caches it for up to an hour
-([exeslim: tags](https://github.com/tho/exeslim#tags)).
-
-```sh
-ssh exe.dev new --name="$VM" --image=ghcr.io/tho/exeflux:<build-id>-<flavor>
-ssh "$VM.exe.xyz" systemctl is-active svc-miniflux
-```
-
-Create the admin **before the first visit** (a visit creates a non-admin and
-`-create-admin` then skips silently). Username is the proxy login; the
-password is unused.
-
-```sh
-ssh -t "$VM.exe.xyz" sudo miniflux -config-file /etc/miniflux.conf -create-admin
-```
-
-Or promote an existing user (expect `UPDATE 1`):
-
-```sh
-ssh "$VM.exe.xyz" sudo -u postgres psql miniflux \
-  -c "UPDATE users SET is_admin = true WHERE username = LOWER('<login>')"
-```
-
-Then follow the flavor's section. Each ends with the URL, which is also the
-`BASE_URL` to set ([Configure](#configure)) before opening it.
-
 ### exe flavor
 
-Nothing to set up on the VM: the exe.dev proxy already fronts port 8000 and
-signs users in.
+```sh
+ssh exe.dev new --name="$VM" --image=ghcr.io/tho/exeflux:latest-exe
+```
 
-URL: `https://$VM.exe.xyz`.
+`--name` is optional: without it exe.dev generates a name and prints it. Use
+that name for `$VM` below.
+
+Then open `https://$VM.exe.xyz`. First boot sets `BASE_URL` to that address and
+creates the Miniflux [admin](#admin); Miniflux starts only once that has worked.
+
+The admin is an email address: whoever signs in to exe.dev with it is admin. By
+default it is the VM owner's, read from exe.dev's
+[Reflection integration](https://exe.dev/docs/integrations-reflection). New
+exe.dev accounts have it on every VM; if you changed that, it must be attached
+to this VM with its email field on. Any VM it is attached to can read the
+address.
+
+To do without Reflection, or to make someone else admin, pass the address. It
+can be any that signs in to exe.dev, not only the owner's; anyone else also
+needs [access to the VM](https://exe.dev/docs/sharing):
+
+```sh
+ssh exe.dev new --name="$VM" --image=ghcr.io/tho/exeflux:latest-exe --env=EXEFLUX_ADMIN=<admin email>
+```
+
+`--env=EXEFLUX_BASE_URL=<url>` likewise replaces the address, for a
+[custom domain](https://exe.dev/docs/cnames).
+
+If the page does not load, setup says why:
+
+```sh
+ssh "$VM.exe.xyz" journalctl -u exeflux-setup
+```
+
+It retries every minute, so fixing the integration is enough. Or run it by hand:
+
+```sh
+ssh "$VM.exe.xyz" sudo EXEFLUX_ADMIN=<admin email> exeflux-setup
+```
+
+This also works later, to add an admin; earlier ones stay admin. It does not
+promote someone who has already visited: see [Admin](#admin). After renaming the
+VM, pass `EXEFLUX_BASE_URL=<url>` the same way. What you leave out is kept.
 
 ### tailscale flavor
+
+```sh
+ssh exe.dev new --name="$VM" --image=ghcr.io/tho/exeflux:latest-tailscale
+```
+
+Create the [admin](#admin) and set `BASE_URL` ([Configure](#configure)) before
+opening it: its first boot does neither.
 
 Tailscale Serve fronts the socket and the tailnet login becomes the Miniflux
 user. HTTPS only, which needs MagicDNS and HTTPS certificates: both flavors set
@@ -92,6 +110,35 @@ ssh "$VM.exe.xyz" sudo tailscale serve --service=svc:miniflux --https=443 unix:/
 
 URL (update `BASE_URL`): `https://miniflux.<tailnet>.ts.net`.
 
+### Admin
+
+The exe flavor creates its admin on first boot. On the tailscale flavor, do it
+**before the first visit** (a visit creates a non-admin and `-create-admin` then
+skips silently). Username is the proxy login; the password is unused.
+
+```sh
+ssh -t "$VM.exe.xyz" sudo miniflux -config-file /etc/miniflux.conf -create-admin
+```
+
+To promote an existing user, on either flavor (expect `UPDATE 1`):
+
+```sh
+ssh "$VM.exe.xyz" sudo -u postgres psql miniflux \
+  -c "\"UPDATE users SET is_admin = true WHERE username = LOWER('<login>')\""
+```
+
+Miniflux cannot create an admin whose email has characters other than letters,
+digits and `_ - @ .`, such as `me+rss@example.com`. The exe flavor then starts
+without one: that user visits once, then promote them.
+
+### Tags
+
+Tags are `<build-id>-<flavor>` for `exe` and `tailscale`
+([package page](https://github.com/tho/exeflux/pkgs/container/exeflux)).
+`latest-<flavor>` moves and exe.dev caches it for up to an hour
+([exeslim: tags](https://github.com/tho/exeslim#tags)); pin a build id where
+that matters.
+
 ## Configure
 
 `/etc/miniflux.conf` is the package's config file, read by `svc-miniflux` and
@@ -104,8 +151,10 @@ ssh "$VM.exe.xyz" 'echo BASE_URL=<url> | sudo tee -a /etc/miniflux.conf'
 ssh "$VM.exe.xyz" sudo systemctl restart svc-miniflux
 ```
 
-`BASE_URL` is required for API clients and media-proxy links. Anything else is
-in Miniflux's [configuration reference](https://miniflux.app/docs/configuration.html).
+`BASE_URL` is required for API clients and media-proxy links. The exe flavor
+sets it; change it there with `sudo EXEFLUX_BASE_URL=<url> exeflux-setup`.
+Anything else is in Miniflux's
+[configuration reference](https://miniflux.app/docs/configuration.html).
 Upgrades keep the file.
 
 ## Backup and restore

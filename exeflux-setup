@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# exeflux-setup: tell Miniflux its URL and its admin, then start it.
+#
+# Usage: sudo [EXEFLUX_ADMIN=<email>] [EXEFLUX_BASE_URL=<url>] exeflux-setup [-n]
+#   EXEFLUX_ADMIN     the admin: any email that signs in to exe.dev. Default:
+#                     the one set before, else from `new --env`, else the VM
+#                     owner's, from exe.dev's Reflection integration
+#   EXEFLUX_BASE_URL  Miniflux's BASE_URL. Default: the one set before, else
+#                     from `new --env`, else https://<vm>.exe.xyz
+#   -n                do not restart Miniflux (exeflux-setup.service starts it
+#                     itself)
+#
+# exeflux-setup.service runs this on first boot, and every minute until it
+# succeeds. Run it by hand to change an answer, say the URL after a rename.
+
+set -euo pipefail
+
+readonly CONF=/etc/miniflux.conf
+readonly DONE=/var/lib/exeflux/setup-done
+readonly VM_ENV=/etc/profile.d/exe-env.sh
+readonly REFLECTION=https://reflection.int.exe.xyz
+
+usage() {
+	echo "usage: sudo [EXEFLUX_ADMIN=<email>] [EXEFLUX_BASE_URL=<url>] ${0##*/} [-n]" >&2
+	exit 2
+}
+
+die() {
+	echo "error: $*" >&2
+	exit 1
+}
+
+# A variable from `new --env`. The subshell keeps the others out of here.
+vm_env() (
+	[[ -r $VM_ENV ]] || exit 0
+	set +eu
+	# shellcheck disable=SC1090
+	. "$VM_ENV" >/dev/null
+	printf '%s' "${!1}"
+)
+
+# The owner's email if Reflection shares it, else nothing and the reason on
+# stderr. Takes the one address in the reply, whether JSON or plain text.
+owner_email() {
+	local reply status body emails
+	if ! reply="$(curl -sS -m 10 -w '\n%{http_code}' "$REFLECTION/email")"; then
+		echo "Reflection did not answer; is the integration attached to this VM?" >&2
+		return
+	fi
+	status="${reply##*$'\n'}"
+	body="${reply%$'\n'*}"
+	if [[ $status != 200 ]]; then
+		echo "Reflection refused the owner's email (HTTP $status): $body" >&2
+		return
+	fi
+	emails="$(grep -oE '[^][:space:]"<>(){}[,:@]+@[^][:space:]"<>(){}[,:@]+' <<<"$body" | sort -u || true)"
+	if [[ -z $emails || $emails == *$'\n'* ]]; then
+		echo "Reflection's reply does not hold exactly one email address" >&2
+		return
+	fi
+	printf '%s' "$emails"
+}
+
+# Parse arguments.
+restart=1
+while getopts ":n" opt; do
+	case $opt in
+		n) restart="" ;;
+		*) usage ;;
+	esac
+done
+shift $((OPTIND - 1))
+(($# == 0)) || usage
+
+((EUID == 0)) || die "run as root"
+
+# Where Miniflux is reached.
+base_url="${EXEFLUX_BASE_URL-}"
+[[ -n $base_url ]] || base_url="$(sed -n 's/^BASE_URL=//p' "$CONF" | tail -n1)"
+[[ -n $base_url ]] || base_url="$(vm_env EXEFLUX_BASE_URL)"
+if [[ -z $base_url ]]; then
+	host="$(hostname -f)" || die "cannot read the VM's hostname"
+	[[ $host == *.* ]] || die "the VM's hostname has no domain: $host; set EXEFLUX_BASE_URL"
+	base_url="https://$host"
+fi
+url_re='^https?://[A-Za-z0-9._~:/%-]+$'
+[[ $base_url =~ $url_re ]] || die "not a base URL: $base_url"
+strip='BASE_URL'
+settings=("BASE_URL=$base_url")
+
+# Who the admin is (only on first setup, or when explicitly given on a rerun).
+admin="${EXEFLUX_ADMIN-}"
+warn=""
+if [[ ! -e $DONE || -n $admin ]]; then
+	[[ -n $admin ]] || admin="$(vm_env EXEFLUX_ADMIN)"
+	[[ -n $admin ]] || admin="$(owner_email)"
+	[[ -n $admin ]] || die "no admin email, so Miniflux stays stopped. Either:
+  - enable the email field of the Reflection integration and attach it to this
+    VM, at https://exe.dev/integrations; setup retries every minute
+  - or run on this VM: sudo EXEFLUX_ADMIN=<admin email> exeflux-setup
+  - or create the VM with: --env=EXEFLUX_ADMIN=<admin email>
+  The admin can be any email that signs in to exe.dev."
+	email_re='^[^[:space:]@]+@[^[:space:]@]+$'
+	[[ $admin =~ $email_re ]] || die "not an email address: $admin"
+
+	strip+='|CREATE_ADMIN|ADMIN_USERNAME|ADMIN_PASSWORD'
+	# Miniflux exits at start if told to create a username with other characters.
+	username_re='^[A-Za-z0-9_.@-]+$'
+	if [[ $admin =~ $username_re ]]; then
+		# Created before Miniflux listens, so ahead of any visit, which would
+		# create a non-admin. Local logins are disabled: the password is unused,
+		# but Miniflux requires one.
+		settings+=(
+			CREATE_ADMIN=1
+			"ADMIN_USERNAME=$admin"
+			"ADMIN_PASSWORD=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
+		)
+	else
+		warn="warning: Miniflux cannot create an admin named $admin. They must visit $base_url once, then be promoted: https://github.com/tho/exeflux#admin"
+	fi
+fi
+
+# Replace our settings and keep the rest, in one step, if Miniflux accepts the
+# result. Root only: systemd reads the file for svc-miniflux.
+tmp="$(mktemp "$CONF.XXXXXX")"
+trap 'rm -f -- "$tmp"' EXIT
+sed -E "/^($strip)=/d" "$CONF" >"$tmp"
+printf '%s\n' "${settings[@]}" >>"$tmp"
+miniflux -config-file "$tmp" -config-dump >/dev/null || die "Miniflux refuses these settings; $CONF is unchanged"
+mv -- "$tmp" "$CONF"
+[[ -z $warn ]] || echo "$warn" >&2
+
+# svc-miniflux does not start without this.
+install -d "${DONE%/*}"
+: >"$DONE"
+
+if [[ -n $restart ]]; then
+	systemctl restart svc-miniflux || die "svc-miniflux did not start; see: journalctl -u svc-miniflux"
+fi
+echo "Miniflux is set up at $base_url${admin:+ for $admin}"
